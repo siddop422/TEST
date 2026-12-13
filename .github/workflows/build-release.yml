@@ -1,0 +1,320 @@
+name: Build and publish Apex Swing ports
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web-slinger-3d-city-adventure.zip"
+      - ".github/workflows/build-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apex-swing-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-android:
+    name: Build offline HTML and Android APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: ""
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Extract game and install packaging tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p game release
+          unzip -q web-slinger-3d-city-adventure.zip -d game
+          test -f game/package.json
+          cd game
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund vite-plugin-singlefile @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("vite.config.ts")
+          s = p.read_text()
+          if "vite-plugin-singlefile" not in s:
+              s = s.replace(
+                  "import {defineConfig} from 'vite';",
+                  "import {defineConfig} from 'vite';\nimport { viteSingleFile } from 'vite-plugin-singlefile';"
+              )
+              s = s.replace("      tailwindcss(),", "      tailwindcss(),\n      viteSingleFile(),")
+              p.write_text(s)
+          if "viteSingleFile()" not in s:
+              raise SystemExit("Could not configure the single-file HTML build.")
+          PY
+          npm run build -- --base=./
+
+          # Keep the web port fully offline: use the game's CSS font fallbacks.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("dist/index.html")
+          s = p.read_text()
+          s = re.sub(r"\s*<link\b(?=[^>]*fonts\.(?:googleapis|gstatic)\.com)[^>]*>", "", s, flags=re.I)
+          p.write_text(s)
+          PY
+
+          # Verify that the web build is a self-contained HTML entry point.
+          test -s dist/index.html
+          if grep -Eqi '<(script|link)[^>]+(src|href)=["'"']https?://' dist/index.html; then
+            echo "The HTML entry point still contains a remote script or stylesheet."
+            exit 1
+          fi
+          cd dist
+          zip -qr "$GITHUB_WORKSPACE/release/Apex-Swing-Web.zip" .
+          cd "$GITHUB_WORKSPACE/game"
+
+      - name: Configure Capacitor Android wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd game
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.siddop422.apexswing",
+            "appName": "Apex Swing",
+            "webDir": "dist"
+          }
+          JSON
+          npx cap add android
+          npx cap sync android
+
+      - name: Install Android build platform
+        shell: bash
+        run: |
+          sdkmanager --licenses </dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd game/android
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/release/Apex-Swing-Android-debug.apk"
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          cat > release/RELEASE-NOTES.txt <<'EOF'
+          Apex Swing — Multi-platform release
+
+          Included:
+          - Apex-Swing-Web.zip: offline single-file HTML game, ready to extract and open.
+          - Apex-Swing-Android-debug.apk: Android APK, debug-signed for direct installation.
+          - Apex-Swing-Windows.exe: portable Windows x64 application.
+          - Apex-Swing-All-Ports.zip: all three ports in one compressed archive.
+
+          The Android APK is suitable for sideloading and testing. It is not signed with a Play Store release key.
+          The game is bundled locally; the packaged ports do not require the Google Fonts CDN.
+          EOF
+
+      - name: Upload web and Android builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-android-build
+          path: |
+            release/Apex-Swing-Web.zip
+            release/Apex-Swing-Android-debug.apk
+            release/RELEASE-NOTES.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    name: Build portable Windows EXE
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Extract game and build the offline web app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path game, out | Out-Null
+          Expand-Archive -LiteralPath web-slinger-3d-city-adventure.zip -DestinationPath game -Force
+          if (!(Test-Path game/package.json)) { throw "The game package.json was not found in the archive." }
+          Push-Location game
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund vite-plugin-singlefile
+          @'
+          from pathlib import Path
+          p = Path("vite.config.ts")
+          s = p.read_text()
+          if "vite-plugin-singlefile" not in s:
+              s = s.replace(
+                  "import {defineConfig} from 'vite';",
+                  "import {defineConfig} from 'vite';\nimport { viteSingleFile } from 'vite-plugin-singlefile';"
+              )
+              s = s.replace("      tailwindcss(),", "      tailwindcss(),\n      viteSingleFile(),")
+              p.write_text(s)
+          if "viteSingleFile()" not in s:
+              raise SystemExit("Could not configure the single-file HTML build.")
+          '@ | python -
+          npm run build -- --base=./
+          @'
+          from pathlib import Path
+          import re
+          p = Path("dist/index.html")
+          s = p.read_text()
+          s = re.sub(r"\s*<link\b(?=[^>]*fonts\.(?:googleapis|gstatic)\.com)[^>]*>", "", s, flags=re.I)
+          p.write_text(s)
+          '@ | python -
+          Pop-Location
+
+      - name: Create Electron desktop wrapper
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path game/desktop/renderer | Out-Null
+          Copy-Item -Path game/dist/* -Destination game/desktop/renderer -Recurse -Force
+          @'
+          const { app, BrowserWindow } = require("electron");
+          const path = require("node:path");
+
+          function createWindow() {
+            const win = new BrowserWindow({
+              width: 1366,
+              height: 768,
+              minWidth: 960,
+              minHeight: 540,
+              backgroundColor: "#020617",
+              autoHideMenuBar: true,
+              webPreferences: {
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true
+              }
+            });
+            win.loadFile(path.join(__dirname, "renderer", "index.html"));
+          }
+
+          app.whenReady().then(() => {
+            createWindow();
+            app.on("activate", () => {
+              if (BrowserWindow.getAllWindows().length === 0) createWindow();
+            });
+          });
+
+          app.on("window-all-closed", () => {
+            if (process.platform !== "darwin") app.quit();
+          });
+          '@ | Set-Content -Path game/desktop/main.cjs -Encoding utf8
+
+          @'
+          {
+            "name": "apex-swing-desktop",
+            "version": "1.0.0",
+            "private": true,
+            "description": "Apex Swing portable desktop game",
+            "main": "main.cjs",
+            "devDependencies": {
+              "electron": "latest",
+              "electron-builder": "latest"
+            },
+            "build": {
+              "appId": "com.siddop422.apexswing",
+              "productName": "Apex Swing",
+              "directories": {
+                "output": "../release/windows"
+              },
+              "files": [
+                "main.cjs",
+                "renderer/**/*"
+              ],
+              "win": {
+                "target": [
+                  {
+                    "target": "portable",
+                    "arch": ["x64"]
+                  }
+                ]
+              },
+              "portable": {
+                "artifactName": "Apex-Swing-Windows-Portable-${version}.${ext}"
+              }
+            }
+          }
+          '@ | Set-Content -Path game/desktop/package.json -Encoding utf8
+
+          Push-Location game/desktop
+          npm install --no-audit --no-fund
+          npx electron-builder --win portable --x64 --publish never
+          Pop-Location
+
+          $exe = Get-ChildItem -Path game/desktop/release/windows -Filter "*.exe" -Recurse | Select-Object -First 1
+          if ($null -eq $exe) { throw "Electron Builder did not produce a Windows EXE." }
+          Copy-Item -LiteralPath $exe.FullName -Destination out/Apex-Swing-Windows.exe
+
+      - name: Upload Windows EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: out/Apex-Swing-Windows.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [web-android, windows]
+    permissions:
+      contents: write
+    steps:
+      - name: Download all port builds
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Create complete compressed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s release/Apex-Swing-Web.zip
+          test -s release/Apex-Swing-Android-debug.apk
+          test -s release/Apex-Swing-Windows.exe
+          cd release
+          zip -q Apex-Swing-All-Ports.zip Apex-Swing-Web.zip Apex-Swing-Android-debug.apk Apex-Swing-Windows.exe RELEASE-NOTES.txt
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Apex Swing v1.0.${{ github.run_number }}
+          body_path: release/RELEASE-NOTES.txt
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            release/Apex-Swing-Web.zip
+            release/Apex-Swing-Android-debug.apk
+            release/Apex-Swing-Windows.exe
+            release/Apex-Swing-All-Ports.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
