@@ -81,8 +81,8 @@ jobs:
           from pathlib import Path
           import re
           html = Path("dist/index.html").read_text()
-          if re.search(r'<(?:script|link)\\b[^>]+(?:src|href)\\s*=\\s*["\\']https?://', html, flags=re.I):
-              raise SystemExit("The HTML entry point still contains a remote script or stylesheet.")
+          if "https://" in html or "http://" in html:
+              raise SystemExit("The HTML entry point still contains a remote URL.")
           PY
           cd dist
           zip -qr "$GITHUB_WORKSPACE/release/Apex-Swing-Web.zip" .
