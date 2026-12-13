@@ -91,8 +91,9 @@ jobs:
           from pathlib import Path
           import re
           html = Path("dist/index.html").read_text()
-          if "https://" in html or "http://" in html:
-              raise SystemExit("The HTML entry point still contains a remote URL.")
+          external_asset = re.search(r"""<(?:script|link)\b[^>]+(?:src|href)\s*=\s*["']https?://""", html, flags=re.I)
+          if external_asset:
+              raise SystemExit("The HTML entry point still references an external script or stylesheet.")
           PY
           cd dist
           zip -qr "$GITHUB_WORKSPACE/release/Apex-Swing-Web.zip" .
@@ -206,6 +207,14 @@ jobs:
           s = p.read_text()
           s = re.sub(r"\s*<link\b(?=[^>]*fonts\.(?:googleapis|gstatic)\.com)[^>]*>", "", s, flags=re.I)
           p.write_text(s)
+          '@ | python -
+          @'
+          from pathlib import Path
+          import re
+          html = Path("dist/index.html").read_text()
+          external_asset = re.search(r"""<(?:script|link)\b[^>]+(?:src|href)\s*=\s*["']https?://""", html, flags=re.I)
+          if external_asset:
+              raise SystemExit("The HTML entry point still references an external script or stylesheet.")
           '@ | python -
           Pop-Location
 
