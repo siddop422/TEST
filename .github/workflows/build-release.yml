@@ -38,6 +38,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
 
       - name: Extract game and install packaging tools
         shell: bash
@@ -47,6 +49,14 @@ jobs:
           unzip -q web-slinger-3d-city-adventure.zip -d game
           test -f game/package.json
           cd game
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("package.json")
+          package = json.loads(p.read_text())
+          package.setdefault("devDependencies", {})["esbuild"] = "^0.28.0"
+          p.write_text(json.dumps(package, indent=2) + "\\n")
+          PY
           npm install --no-audit --no-fund
           npm install --no-save --no-audit --no-fund vite-plugin-singlefile @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           python3 - <<'PY'
@@ -164,6 +174,14 @@ jobs:
           Expand-Archive -LiteralPath web-slinger-3d-city-adventure.zip -DestinationPath game -Force
           if (!(Test-Path game/package.json)) { throw "The game package.json was not found in the archive." }
           Push-Location game
+          @'
+          import json
+          from pathlib import Path
+          p = Path("package.json")
+          package = json.loads(p.read_text())
+          package.setdefault("devDependencies", {})["esbuild"] = "^0.28.0"
+          p.write_text(json.dumps(package, indent=2) + "\\n")
+          '@ | python -
           npm install --no-audit --no-fund
           npm install --no-save --no-audit --no-fund vite-plugin-singlefile
           @'
