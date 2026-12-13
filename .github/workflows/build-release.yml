@@ -29,7 +29,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: ""
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -78,10 +77,13 @@ jobs:
 
           # Verify that the web build is a self-contained HTML entry point.
           test -s dist/index.html
-          if grep -Eqi '<(script|link)[^>]+(src|href)=["'"']https?://' dist/index.html; then
-            echo "The HTML entry point still contains a remote script or stylesheet."
-            exit 1
-          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          html = Path("dist/index.html").read_text()
+          if re.search(r'<(?:script|link)\\b[^>]+(?:src|href)\\s*=\\s*["\\']https?://', html, flags=re.I):
+              raise SystemExit("The HTML entry point still contains a remote script or stylesheet.")
+          PY
           cd dist
           zip -qr "$GITHUB_WORKSPACE/release/Apex-Swing-Web.zip" .
           cd "$GITHUB_WORKSPACE/game"
@@ -242,7 +244,7 @@ jobs:
               "appId": "com.siddop422.apexswing",
               "productName": "Apex Swing",
               "directories": {
-                "output": "../release/windows"
+                "output": "release/windows"
               },
               "files": [
                 "main.cjs",
